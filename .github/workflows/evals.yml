@@ -1,0 +1,50 @@
+name: Evals & Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      AGENTOPS_MOCK_MODE: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Seed deterministic IPL analytics database
+        run: python src/v1_seed_db.py
+
+      - name: Run pytest suite (Phase 1 + Phase 2)
+        run: pytest -v
+
+      - name: Run 50-case v2 eval suite (--mock) with baseline gate
+        run: |
+          python src/v2_eval_runner.py \
+            --mock \
+            --enforce-baseline evals/v2_baseline.json \
+            --markdown-out evals/results/summary.md
+
+      - name: Publish eval score table to job summary
+        if: always()
+        run: |
+          if [ -f evals/results/summary.md ]; then
+            cat evals/results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No eval summary generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
