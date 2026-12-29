@@ -44,7 +44,12 @@ User Prompt
 | `src/v2_mcp_github_server.py` | Second real `mcp` SDK stdio server (GitHub REST API + indirect injection scan) |
 | `src/v2_agent_router.py` | Multi-server LangGraph router (SQL + GitHub + chained drafts) |
 | `src/v2_eval_runner.py` | 50-case eval suite (`evals/v2_cases.json`), tool-choice acc, Groq judge & baseline gate |
-| `src/v1_api_server.py` | FastAPI API serving Phase 1 + Phase 2 routes, approvals & eval history |
+| `src/v3_reliability.py` | Per-model circuit breakers (`429`/`503`), SQL TTL cache & Prometheus `/metrics` |
+| `src/v3_grounding.py` | Numeric-grounding verifier + obfuscated injection detector (base64/ZW/URL/HTML/leet) |
+| `src/v3_auth.py` | Optional `APPROVAL_TOKEN` guard on `/api/approvals/*/approve` and `/deny` |
+| `src/v3_agent_router.py` | Phase 3 router with breakers, grounding node, live SSE streaming & replay/diff |
+| `src/v3_eval_runner.py` | 70-case eval runner (`v2` + 20 red-team/grounding cases) + A/B provider matrix |
+| `src/v1_api_server.py` | FastAPI API serving Phase 1–3 routes, SSE stream, replay, `/metrics` & approvals |
 | `static/index.html` | Dark SPA with Approvals panel, presets & inline SVG eval trend chart |
 
 ## Quickstart (Offline / Mock Mode)
@@ -97,6 +102,7 @@ This repo includes a `Dockerfile` and `render.yaml` Blueprint configured for **R
    - `GEMINI_API_KEY`
    - `GROQ_API_KEY`
    - `GITHUB_TOKEN` (fine-grained token with `issues: read/write` for approved live GitHub writes)
+   - `APPROVAL_TOKEN` *(recommended on public URLs)* — locks `/api/approvals/*/approve` and `/deny` behind a passcode
    - `GITHUB_DEFAULT_REPO=arun3556raj-svg/agentops-harness`
    - `AGENTOPS_MOCK_MODE=false` (or `true` for a zero-key demo)
 5. Click **Create Web Service**. Once built, Render gives you a live public URL (e.g. `https://agentops-harness.onrender.com`).

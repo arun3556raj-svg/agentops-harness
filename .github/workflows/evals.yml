@@ -38,6 +38,13 @@ jobs:
           python src/v2_eval_runner.py \
             --mock \
             --enforce-baseline evals/v2_baseline.json \
+            --markdown-out evals/results/summary_v2.md
+
+      - name: Run 70-case v3 eval suite (red-team + grounding) with baseline gate
+        run: |
+          python src/v3_eval_runner.py \
+            --mock \
+            --enforce-baseline evals/v3_baseline.json \
             --markdown-out evals/results/summary.md
 
       - name: Publish eval score table to job summary

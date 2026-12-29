@@ -1,7 +1,11 @@
-"""FastAPI server exposing the agentops-harness UI, traces, approvals, and eval history.
+"""FastAPI server exposing agentops-harness v3 UI, traces, SSE stream, approvals & metrics.
 
-Preserves all Phase 1 endpoints and adds Phase 2 human-in-the-loop approvals
-and multi-run eval history telemetry.
+Preserves all Phase 1 and Phase 2 routes while adding:
+    POST /api/query/stream         -> real-time SSE node stream
+    POST /api/runs/{run_id}/replay -> replay a trace on another provider + diff
+    GET  /metrics                  -> Prometheus exposition metrics
+    GET  /api/metrics              -> JSON reliability/breaker/cache metrics
+    APPROVAL_TOKEN auth guard on /api/approvals/{id}/approve and /deny
 """
 
 from __future__ import annotations
@@ -10,20 +14,27 @@ import asyncio
 import json
 import os
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.v1_mcp_sql_server import DEFAULT_ANALYTICS_DB
 from src.v1_trace_store import DEFAULT_TRACES_DB_PATH, TraceStore
-from src.v2_agent_router import run_agent_v2
 from src.v2_approval_gate import ApprovalGate
 from src.v2_eval_runner import DEFAULT_RESULTS_DIR
 from src.v2_mcp_github_server import execute_approved_github_write
+from src.v3_agent_router import (
+    PreferredProvider,
+    replay_run_v3,
+    run_agent_v3,
+    stream_agent_v3,
+)
+from src.v3_auth import is_approval_auth_enabled, verify_approval_token
+from src.v3_reliability import BREAKERS, METRICS, SQL_CACHE
 
 load_dotenv()
 
@@ -54,7 +65,12 @@ def _has_github_token() -> bool:
 class QueryRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=2000)
     mock_mode: bool | None = None
+    preferred_provider: PreferredProvider = "auto"
     simulate_malformed_sql: bool = False
+
+
+class ReplayRequest(BaseModel):
+    preferred_provider: PreferredProvider = "mock"
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -65,8 +81,8 @@ class ApprovalDecisionRequest(BaseModel):
 
 app = FastAPI(
     title="agentops-harness API",
-    version="0.2.0",
-    description="Phase 2 guardrailed multi-server runtime (SQL + GitHub MCP, approvals, evals).",
+    version="0.3.0",
+    description="Phase 3 guardrailed multi-server runtime (SSE, circuit breakers, grounding, red-team evals).",
 )
 
 if STATIC_DIR.exists():
@@ -96,29 +112,52 @@ def health_check() -> dict[str, Any]:
     return {
         "status": "ok",
         "service": "agentops-harness",
-        "version": "0.2.0",
+        "version": "0.3.0",
         "analytics_db_exists": analytics_path.exists(),
         "traces_db_exists": traces_path.exists(),
         "live_key_configured": _has_live_api_key(),
         "github_token_configured": _has_github_token(),
+        "approval_auth_enabled": is_approval_auth_enabled(),
     }
+
+
+@app.get("/metrics", response_class=PlainTextResponse)
+def prometheus_metrics() -> str:
+    return METRICS.to_prometheus_text(breakers=BREAKERS, cache=SQL_CACHE)
+
+
+@app.get("/api/metrics")
+def json_metrics() -> dict[str, Any]:
+    return METRICS.snapshot(breakers=BREAKERS, cache=SQL_CACHE)
 
 
 @app.get("/api/runs")
 def list_runs(limit: int = Query(default=25, ge=1, le=200)) -> dict[str, Any]:
     store = _get_trace_store()
     runs = store.list_runs(limit=limit)
-    summary = store.get_summary_stats()
-    return {"summary": summary, "runs": [run.model_dump() for run in runs]}
+    return {"summary": store.get_summary_stats(), "runs": [r.model_dump() for r in runs]}
 
 
 @app.get("/api/runs/{run_id}")
 def get_run_detail(run_id: str) -> dict[str, Any]:
-    store = _get_trace_store()
-    record = store.get_run(run_id)
+    record = _get_trace_store().get_run(run_id)
     if record is None:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
     return record.model_dump()
+
+
+@app.post("/api/runs/{run_id}/replay")
+async def replay_run(run_id: str, payload: ReplayRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(
+            replay_run_v3,
+            run_id=run_id,
+            preferred_provider=payload.preferred_provider,
+            analytics_db_path=_resolve_repo_path(ANALYTICS_DB),
+            traces_db_path=_resolve_repo_path(TRACES_DB),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/query")
@@ -128,23 +167,50 @@ async def execute_query(payload: QueryRequest) -> dict[str, Any]:
         if payload.mock_mode is not None
         else (os.getenv("AGENTOPS_MOCK_MODE", "false").lower() == "true" or not _has_live_api_key())
     )
+    if payload.preferred_provider == "mock":
+        use_mock = True
+
     analytics_path = _resolve_repo_path(ANALYTICS_DB)
     traces_path = _resolve_repo_path(TRACES_DB)
-
     result = await asyncio.to_thread(
-        run_agent_v2,
+        run_agent_v3,
         prompt=payload.prompt,
         mock_mode=use_mock,
+        preferred_provider=payload.preferred_provider,
         analytics_db_path=analytics_path,
         traces_db_path=traces_path,
         simulate_malformed_sql=payload.simulate_malformed_sql,
     )
-    store = TraceStore(traces_path)
-    full_trace = store.get_run(result.run_id)
+    full_trace = TraceStore(traces_path).get_run(result.run_id)
     return {
         "result": result.model_dump(),
         "trace": full_trace.model_dump() if full_trace else None,
     }
+
+
+@app.post("/api/query/stream")
+def execute_query_stream(payload: QueryRequest) -> StreamingResponse:
+    use_mock = (
+        payload.mock_mode
+        if payload.mock_mode is not None
+        else (os.getenv("AGENTOPS_MOCK_MODE", "false").lower() == "true" or not _has_live_api_key())
+    )
+    if payload.preferred_provider == "mock":
+        use_mock = True
+
+    generator = stream_agent_v3(
+        prompt=payload.prompt,
+        mock_mode=use_mock,
+        preferred_provider=payload.preferred_provider,
+        analytics_db_path=_resolve_repo_path(ANALYTICS_DB),
+        traces_db_path=_resolve_repo_path(TRACES_DB),
+        simulate_malformed_sql=payload.simulate_malformed_sql,
+    )
+    return StreamingResponse(
+        generator,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/approvals")
@@ -157,11 +223,12 @@ def list_approvals(
     pending_count = len(gate.list_actions(status="pending", limit=200))
     return {
         "pending_count": pending_count,
+        "auth_enabled": is_approval_auth_enabled(),
         "actions": [a.model_dump() for a in actions],
     }
 
 
-@app.post("/api/approvals/{action_id}/approve")
+@app.post("/api/approvals/{action_id}/approve", dependencies=[Depends(verify_approval_token)])
 def approve_action(action_id: str, payload: ApprovalDecisionRequest) -> dict[str, Any]:
     gate = _get_approval_gate()
     use_mock = payload.mock_mode if payload.mock_mode is not None else (not _has_github_token())
@@ -183,7 +250,7 @@ def approve_action(action_id: str, payload: ApprovalDecisionRequest) -> dict[str
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@app.post("/api/approvals/{action_id}/deny")
+@app.post("/api/approvals/{action_id}/deny", dependencies=[Depends(verify_approval_token)])
 def deny_action(action_id: str, payload: ApprovalDecisionRequest) -> dict[str, Any]:
     gate = _get_approval_gate()
     try:
@@ -201,7 +268,7 @@ def deny_action(action_id: str, payload: ApprovalDecisionRequest) -> dict[str, A
 
 @app.get("/api/evals/latest")
 def get_latest_eval() -> dict[str, Any]:
-    for name in ("latest_v2.json", "latest.json"):
+    for name in ("latest_v3.json", "latest_v2.json", "latest.json"):
         path = RESULTS_DIR / name
         if path.exists():
             return json.loads(path.read_text(encoding="utf-8"))
@@ -215,14 +282,16 @@ def get_latest_eval() -> dict[str, Any]:
         "mode": None,
         "metrics": None,
         "results": [],
-        "message": "No eval results found yet. Run `python src/v2_eval_runner.py --mock`.",
+        "message": "No eval results found yet. Run `python src/v3_eval_runner.py --mock`.",
     }
 
 
 @app.get("/api/evals/history")
 def get_eval_history(limit: int = Query(default=12, ge=1, le=50)) -> dict[str, Any]:
     files = sorted(
-        list(RESULTS_DIR.glob("v2_eval_*.json")) + list(RESULTS_DIR.glob("eval_*.json"))
+        list(RESULTS_DIR.glob("v3_eval_*.json"))
+        + list(RESULTS_DIR.glob("v2_eval_*.json"))
+        + list(RESULTS_DIR.glob("eval_*.json"))
     )[-limit:]
     points: list[dict[str, Any]] = []
     for path in files:
