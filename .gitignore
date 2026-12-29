@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Environment & secrets
+.env
+.env.local
+*.key
+*.pem
+
+# Runtime SQLite databases (re-seeded by src/v1_seed_db.py)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite
+
+# Generated eval runs (keep directory via .gitkeep)
+evals/results/*.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

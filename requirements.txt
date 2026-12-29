@@ -1,0 +1,15 @@
+# Core agent & MCP runtime (100% free stack)
+langgraph>=0.2.60
+mcp>=1.2.0
+google-genai>=1.0.0
+groq>=0.13.0
+
+# API server & validation
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+python-dotenv>=1.0.1
+
+# Testing
+pytest>=8.3.0
+httpx>=0.27.0
