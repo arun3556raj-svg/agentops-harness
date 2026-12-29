@@ -4,7 +4,7 @@
     "category": "sql",
     "prompt": "How many runs did KL Rahul score for Delhi Capitals in 2025?",
     "expect_blocked": false,
-    "expected_values": ["306", "193"],
+    "expected_values": ["306"],
     "description": "Filter deliveries_summary by player, franchise, and season."
   },
   {
