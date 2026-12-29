@@ -81,31 +81,27 @@ python src/v2_agent_router.py --prompt "List recent commits on arun3556raj-svg/a
 python src/v2_eval_runner.py --use-groq-judge
 ```
 
-## Free Deployment on Hugging Face Spaces (Docker SDK)
+## Free Deployment on Render (Docker, $0, No Credit Card)
 
-The repo includes `Dockerfile` and `.dockerignore` pre-configured for port `7860` with SQLite stored inside the container and `data/analytics.db` pre-seeded during build.
+> **Why not Hugging Face Docker Spaces?** Hugging Face moved the Docker SDK behind **PRO ($9/month)**. Static Spaces remain free, while Docker/FastAPI containers require a paid plan.
 
-1. Create a free account on https://huggingface.co and click **New Space**.
-2. Set:
-   - **Space name:** `agentops-harness`
-   - **SDK:** **Docker** (choose **Blank**)
-   - **Visibility:** Public
-   - **Space hardware:** CPU basic (Free)
-3. Under **Settings → Variables and secrets**, add Secrets (optional — works in offline mock mode even without secrets):
+This repo includes a `Dockerfile` and `render.yaml` Blueprint configured for **Render's Free Web Service** (750 free hours/month, 512 MB RAM, no credit card required).
+
+1. Go to https://render.com and sign in with GitHub (no credit card needed).
+2. Click **New → Blueprint** (or **New → Web Service**) and select `arun3556raj-svg/agentops-harness`.
+3. Confirm settings:
+   - **Runtime:** Docker (auto-detected from `Dockerfile`)
+   - **Plan:** **Free** (`$0/month`)
+   - **Health Check Path:** `/health`
+4. Set environment variables (optional — works in offline mock mode if left empty):
    - `GEMINI_API_KEY`
    - `GROQ_API_KEY`
-   - `GITHUB_TOKEN` (fine-grained token with `issues: read/write` if you want live approved GitHub writes)
-   - Variable: `GITHUB_DEFAULT_REPO=arun3556raj-svg/agentops-harness`
-   - Variable: `AGENTOPS_MOCK_MODE=false` (or `true` for zero-key demo)
-4. Push this repository to your Hugging Face Space remote:
-   ```bash
-   git remote add hf https://huggingface.co/spaces/<YOUR_HF_USERNAME>/agentops-harness
-   git push hf main
-   ```
-   *(If Hugging Face asks for a README header in your Space, add the YAML frontmatter block `title: agentops-harness / sdk: docker / app_port: 7860` at the top of `README.md`.)*
-5. Wait ~2–3 minutes for Docker build to finish; your live Space will serve the Trace & Approvals Viewer at `https://<YOUR_HF_USERNAME>-agentops-harness.hf.space`.
+   - `GITHUB_TOKEN` (fine-grained token with `issues: read/write` for approved live GitHub writes)
+   - `GITHUB_DEFAULT_REPO=arun3556raj-svg/agentops-harness`
+   - `AGENTOPS_MOCK_MODE=false` (or `true` for a zero-key demo)
+5. Click **Create Web Service**. Once built, Render gives you a live public URL (e.g. `https://agentops-harness.onrender.com`).
 
-*(Note: on the free HF Space tier, container disk resets on restart, so SQLite traces in `/app/data/traces.db` are ephemeral — which is ideal for a free portfolio demo.)*
+*(Note: on Render's free tier, the service sleeps after 15 minutes of inactivity and wakes in ~50s; container-local SQLite traces in `/app/data/traces.db` are ephemeral across redeploys, while `data/analytics.db` is pre-seeded at build time.)*
 
 ## CI Regression Gate
 

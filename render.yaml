@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: agentops-harness
+    runtime: docker
+    plan: free
+    region: oregon
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: AGENTOPS_MOCK_MODE
+        value: "false"
+      - key: GITHUB_DEFAULT_REPO
+        value: arun3556raj-svg/agentops-harness
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
